@@ -12,6 +12,8 @@ namespace BlueNoise
 {
 	static constexpr int BLUE_NOISE_SIZE = 64;
 
+	static constexpr float GOLDEN_RATIO_CONJUGATE = 0.61803398875f;
+
 	// Reference mask from: https://tellusim.com/download/noise/64x64_l64_s16.png
 	// Made from: https://github.com/Tellusim/BlueNoise
 	const char TELL_BLUE_NOISE[] = {
@@ -234,25 +236,30 @@ namespace BlueNoise
 	// (the +0.5 / 256 form is the conventional unbiased mapping)
 	inline float BlueNoiseByteToFloat(char v)
 	{
-		return (static_cast<unsigned char>(v) + 0.5f) * (1.0f / 256.0f);
+		return (static_cast<float>(static_cast<signed char>(v)) + 128.5f) * (1.0f / 256.0f);
 	}
 
 	// Optional: convert directly to a centered value in [-0.5, 0.5]
 	// (useful if you want to skip the “- 0.5f” later)
 	inline float BlueNoiseByteToCentered(char v)
 	{
-		return (static_cast<unsigned char>(v) + 0.5f) * (1.0f / 256.0f) - 0.5f;
-		// almost identical alternative:  return static_cast<float>(v) * (1.0f / 255.0f);
+		return BlueNoiseByteToFloat(v) - 0.5f;
 	}
 
 	inline float GetTemporalBlueNoise(int x, int y, unsigned int frameIndex)
 	{
-		// simple temporal offset (replace with a better 3-D sequence if you have one)
-		const int ox = (x + static_cast<int>(frameIndex * 13u)) & (BLUE_NOISE_SIZE - 1);
-		const int oy = (y + static_cast<int>(frameIndex * 29u)) & (BLUE_NOISE_SIZE - 1);
-		const size_t index = oy * BLUE_NOISE_SIZE + ox;
+		constexpr unsigned int MASK = BLUE_NOISE_SIZE - 1;
+		const int ox = x & MASK;
+		const int oy = y & MASK;
+
+		const size_t index = static_cast<size_t>(oy) * BLUE_NOISE_SIZE + ox;
 		const char raw = (index < sizeof(TELL_BLUE_NOISE)) ? TELL_BLUE_NOISE[index] : TELL_BLUE_NOISE[index & 4095];
-		return BlueNoiseByteToFloat(raw);               // returns [0,1]
+
+		auto noise = BlueNoiseByteToFloat(raw);
+
+		// Wrap frameIndex to prevent float precision loss over long runtimes
+		noise += static_cast<float>(frameIndex & 255u) * GOLDEN_RATIO_CONJUGATE;
+		return noise - static_cast<int>(noise); // returns [0, 1)
 	}
 
 	inline float GetLuminanceFromSaliency(float saliency, BYTE alpha, float saliencyBase = 0.1f)
