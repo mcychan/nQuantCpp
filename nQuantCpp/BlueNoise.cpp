@@ -181,18 +181,44 @@ namespace BlueNoise
 		20, -37, 38, 0, -99, 51, 95, 81, -76, 127, -61, 50, 87, -14, 105, -84, 68, -47, -4, -104, -49, -83, 63, -104, 39,
 		-63, 18, -114, 48, -13, 82, 3, -78, 26, 101, -101, 30, -83, 43, -110, 64, -88, -53, -14, 22, 104, -87, 73, 127, -8,
 		26, -34, 118, 8, -25, 22, -104, 48, -57, 80, 26, -125, -33, 1, 108, -117, 90, -62, -31, 6, -107
-	};	
+	};
+
+	// Convert signed-byte blue-noise value (-128 … 127) → float [0, 1]
+	// (the +0.5 / 256 form is the conventional unbiased mapping)
+	inline float BlueNoiseByteToFloat(char v)
+	{
+		return (static_cast<float>(static_cast<signed char>(v)) + 128.5f) * (1.0f / 256.0f);
+	}
+
+	inline float GetTemporalBlueNoise(int x, int y, unsigned int frameIndex)
+	{
+		constexpr unsigned int MASK = BLUE_NOISE_SIZE - 1;
+		const int ox = x & MASK;
+		const int oy = y & MASK;
+
+		const size_t index = static_cast<size_t>(oy) * BLUE_NOISE_SIZE + ox;
+		const char raw = (index < sizeof(TELL_BLUE_NOISE)) ? TELL_BLUE_NOISE[index] : TELL_BLUE_NOISE[index & 4095];
+
+		auto noise = BlueNoiseByteToFloat(raw);
+
+		// Wrap frameIndex to prevent float precision loss over long runtimes
+		noise += static_cast<float>(frameIndex & 255u) * GOLDEN_RATIO_CONJUGATE;
+		return noise - static_cast<int>(noise); // returns [0, 1)
+	}
 	
-	ARGB diffuse(const Color& pixel, const Color& qPixel, const float weight, const float strength, const int x, const int y)
+	ARGB diffuse(const Color& pixel, const Color& qPixel, const float weight, const float strength, const int x, const int y, const unsigned int frameIndex)
 	{
 		int r_pix = pixel.GetR();
 		int g_pix = pixel.GetG();
 		int b_pix = pixel.GetB();
 		int a_pix = pixel.GetA();
 
-		auto adj = (TELL_BLUE_NOISE[(x & 63) | (y & 63) << 6] + 0.5f) / 127.5f;
+		// Temporal blue noise in [0, 1), mapped to the same signed range as TELL_BLUE_NOISE
+		const auto bn = GetTemporalBlueNoise(x, y, frameIndex);
+		float adj = ((bn * 255.0f - 128.0f) + 0.5f) / 127.5f;
 		adj += ((x + y & 1) - 0.5f) * strength / 8.0f;
 		adj *= weight;
+
 		r_pix = static_cast<BYTE>(min(255.0f, max(r_pix + (adj * (r_pix - qPixel.GetR())), 0.0f)));
 		g_pix = static_cast<BYTE>(min(255.0f, max(g_pix + (adj * (g_pix - qPixel.GetG())), 0.0f)));
 		b_pix = static_cast<BYTE>(min(255.0f, max(b_pix + (adj * (b_pix - qPixel.GetB())), 0.0f)));
@@ -230,37 +256,14 @@ namespace BlueNoise
 		auto f = 0.06711056f * (float(x) + temporalOffsetX) + 0.00583715f * (float(y) + temporalOffsetY);
 
 		return fmod(52.9829189f * fmod(f, 1.0f), 1.0f);
-	}
-
-	// Convert signed-byte blue-noise value (-128 … 127) → float [0, 1]
-	// (the +0.5 / 256 form is the conventional unbiased mapping)
-	inline float BlueNoiseByteToFloat(char v)
-	{
-		return (static_cast<float>(static_cast<signed char>(v)) + 128.5f) * (1.0f / 256.0f);
-	}
+	}	
 
 	// Optional: convert directly to a centered value in [-0.5, 0.5]
 	// (useful if you want to skip the “- 0.5f” later)
 	inline float BlueNoiseByteToCentered(char v)
 	{
 		return BlueNoiseByteToFloat(v) - 0.5f;
-	}
-
-	inline float GetTemporalBlueNoise(int x, int y, unsigned int frameIndex)
-	{
-		constexpr unsigned int MASK = BLUE_NOISE_SIZE - 1;
-		const int ox = x & MASK;
-		const int oy = y & MASK;
-
-		const size_t index = static_cast<size_t>(oy) * BLUE_NOISE_SIZE + ox;
-		const char raw = (index < sizeof(TELL_BLUE_NOISE)) ? TELL_BLUE_NOISE[index] : TELL_BLUE_NOISE[index & 4095];
-
-		auto noise = BlueNoiseByteToFloat(raw);
-
-		// Wrap frameIndex to prevent float precision loss over long runtimes
-		noise += static_cast<float>(frameIndex & 255u) * GOLDEN_RATIO_CONJUGATE;
-		return noise - static_cast<int>(noise); // returns [0, 1)
-	}
+	}	
 
 	inline float GetLuminanceFromSaliency(float saliency, BYTE alpha, float saliencyBase = 0.1f)
 	{

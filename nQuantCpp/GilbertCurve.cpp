@@ -7,6 +7,7 @@ Copyright (c) 2021 - 2026 Miller Cy Chan
 #include "BlueNoise.h"
 #include "CIELABConvertor.h"
 
+#include <algorithm>
 #include <list>
 
 namespace Peano
@@ -107,13 +108,41 @@ namespace Peano
 	{
 		int bidx = x + y * m_width;
 		Color pixel(m_image[bidx]);
+
+		auto qPixelIndex = m_qPixels[bidx];
+		const auto strength = 1.0f / 3.0f;
+
+		if (m_nMaxColor >= 128) {
+			auto weight = strength;
+			if (m_saliencies != nullptr) {
+				const auto saliency = std::clamp(m_saliencies[bidx], 0.0f, 1.0f);
+				// Reduce blue-noise diffusion on strong edges/high saliency to suppress artifacts
+				const auto edgeAttenuation = 1.0f - 0.75f * saliency;
+				const auto effectiveBeta = std::clamp(beta, 0.0f, 1.0f);
+				weight = strength * edgeAttenuation * (0.5f + 0.5f * effectiveBeta);
+			}
+
+			Color diffused = BlueNoise::diffuse(pixel, m_pPalette[qPixelIndex], weight, strength, x, y, m_frameIndex);
+
+			// Blend slightly toward the incoming diffused candidate c2 to mitigate false contours
+			if (m_saliencies != nullptr) {
+				const auto blend = 0.25f * (1.0f - std::clamp(m_saliencies[bidx], 0.0f, 1.0f));
+				const BYTE a = static_cast<BYTE>(diffused.GetA() + blend * (static_cast<int>(c2.GetA()) - diffused.GetA()));
+				const BYTE r = static_cast<BYTE>(diffused.GetR() + blend * (static_cast<int>(c2.GetR()) - diffused.GetR()));
+				const BYTE g = static_cast<BYTE>(diffused.GetG() + blend * (static_cast<int>(c2.GetG()) - diffused.GetG()));
+				const BYTE b = static_cast<BYTE>(diffused.GetB() + blend * (static_cast<int>(c2.GetB()) - diffused.GetB()));
+				c2 = Color::MakeARGB(a, r, g, b);
+			}
+			else {
+				c2 = diffused;
+			}
+			return m_ditherFn(m_pPalette, m_nMaxColor, c2.GetValue(), bidx);
+		}
+
 		auto r_pix = c2.GetR();
 		auto g_pix = c2.GetG();
 		auto b_pix = c2.GetB();
 		auto a_pix = c2.GetA();
-
-		auto qPixelIndex = m_qPixels[bidx];
-		auto strength = 1 / 3.0f;
 		int acceptedDiff = max(2, m_nMaxColor - margin);
 		if (m_nMaxColor <= 4 && m_saliencies[bidx] > .2f && m_saliencies[bidx] < .25f)
 			c2 = BlueNoise::diffuse(pixel, m_pPalette[qPixelIndex], beta * 2 / m_saliencies[bidx], strength, x, y);
@@ -163,7 +192,6 @@ namespace Peano
 			auto kappa = beta * max(.05f, .75f - m_nMaxColor / 128.0f) * m_saliencies[bidx];
 			c2 = BlueNoise::diffuse(pixel, m_pPalette[qPixelIndex], kappa, strength, x, y);
 		}
-
 		return m_ditherFn(m_pPalette, m_nMaxColor, c2.GetValue(), bidx);
 	}
 
@@ -208,8 +236,10 @@ namespace Peano
 				if (m_dither && !(m_hasAlpha && m_nMaxColor < 24))
 					c2 = BlueNoise::dither_pixel(pixel, (m_saliencies != nullptr) ? m_saliencies[bidx] : 1.0f, x, y, baseSpread, m_frameIndex);
 				else {
-					auto strength = 1 / 3.0f;
-					c2 = BlueNoise::diffuse(pixel, m_pPalette[qPixelIndex], strength, strength, x, y);
+					const auto strength = 1.0f / 3.0f;
+					const auto saliency = (m_saliencies != nullptr) ? std::clamp(m_saliencies[bidx], 0.0f, 1.0f) : 1.0f;
+					const auto weight = strength * (1.0f - 0.5f * saliency);
+					c2 = BlueNoise::diffuse(pixel, m_pPalette[qPixelIndex], weight, strength, x, y, m_frameIndex);
 				}
 				qPixelIndex = m_ditherFn(m_pPalette, m_nMaxColor, c2.GetValue(), bidx);
 			}
